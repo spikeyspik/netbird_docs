@@ -1,0 +1,163 @@
+import {Note, Warning} from "@/components/mdx";
+
+export const description = 'Configure AmneziaWG 3.1 WireGuard traffic obfuscation on a self-hosted NetBird deployment.'
+
+# AmneziaWG
+
+NetBird supports [AmneziaWG](https://docs.amnezia.org/documentation/amnezia-wg) 3.1 traffic obfuscation for self-hosted deployments. AmneziaWG extends the WireGuard protocol with configurable junk packets, packet padding, custom packet headers, Custom Protocol Signature (CPS) packets, randomized timing parameters, and optional header protection to resist deep packet inspection (DPI) and protocol fingerprinting.
+
+AmneziaWG is configured instance-wide on the NetBird server (`netbird-server` or `management`) using `NETBIRD_AMNEZIA_*` environment variables and is distributed automatically to connected peers.
+
+<Note>
+    AmneziaWG is backward-compatible with standard WireGuard when disabled. AmneziaWG activates only when the effective parsed configuration is non-empty; unset or empty values, `0`, `false`, and an all-zero 32-byte `NETBIRD_AMNEZIA_HEADER_PROTECTION_KEY` are ignored and preserve vanilla WireGuard behavior.
+</Note>
+
+## How It Works
+
+NetBird runs AmneziaWG in userspace using `amneziawg-go/v3` across supported platforms—no Linux kernel module is required. When the server's effective parsed `NETBIRD_AMNEZIA_*` configuration is non-empty, it includes the AmneziaWG configuration in the peer sync payload and every connected peer applies the parameters to its WireGuard interface.
+
+Unset or empty values, `0`, `false`, and an all-zero 32-byte `NETBIRD_AMNEZIA_HEADER_PROTECTION_KEY` are ignored and do not enable AmneziaWG. Invalid configurations (for example, `NETBIRD_AMNEZIA_JC > 0` with `NETBIRD_AMNEZIA_JMIN > NETBIRD_AMNEZIA_JMAX`, overlapping `H1`–`H4` values or ranges, or a non-zero `NETBIRD_AMNEZIA_HEADER_PROTECTION_KEY` without `NETBIRD_AMNEZIA_S1`–`S4 >= 12`) are rejected and logged by management instead of being distributed to peers.
+
+## Prerequisites and Operational Caveats
+
+<Warning>
+    Update all peers to AmneziaWG-capable NetBird client versions before enabling an effective `NETBIRD_AMNEZIA_*` configuration. Older clients that do not support AmneziaWG cannot establish WireGuard tunnels with peers using obfuscated traffic.
+</Warning>
+
+- **Instance-wide scope**: AmneziaWG parameters apply to the entire NetBird server instance. All peers connected to the instance must use the same obfuscation parameters.
+- **Live interface reload**: Updating `NETBIRD_AMNEZIA_*` values and recreating the server container pushes the new configuration to connected peers. Clients detect the change and restart their WireGuard engine to apply the new settings, causing a brief tunnel reconnect.
+- **Userspace dataplane**: When AmneziaWG is enabled, Linux clients switch from the Linux kernel WireGuard module to the userspace `amneziawg-go/v3` backend. No Linux kernel module is required, but TUN device access (`/dev/net/tun`) is still required unless the client runs in netstack mode.
+
+## Environment Variables
+
+Configure AmneziaWG by setting any combination of the following `NETBIRD_AMNEZIA_*` environment variables on `netbird-server` (or `management` in legacy multi-container deployments). Leave any unused variable empty or unset.
+
+### Junk Packets and Padding
+
+| Variable | Format | Description |
+|---|---|---|
+| `NETBIRD_AMNEZIA_JC` | Decimal integer | Number of junk packets sent before the WireGuard handshake. |
+| `NETBIRD_AMNEZIA_JMIN` | Decimal integer | Minimum junk packet size in bytes. Applied only when `NETBIRD_AMNEZIA_JC > 0`; must be `<= NETBIRD_AMNEZIA_JMAX`. |
+| `NETBIRD_AMNEZIA_JMAX` | Decimal integer | Maximum junk packet size in bytes. Applied only when `NETBIRD_AMNEZIA_JC > 0`; must be `>= NETBIRD_AMNEZIA_JMIN`. |
+| `NETBIRD_AMNEZIA_S1` | Decimal integer | Random padding size (bytes) prepended to handshake initiation packets. |
+| `NETBIRD_AMNEZIA_S2` | Decimal integer | Random padding size (bytes) prepended to handshake response packets. |
+| `NETBIRD_AMNEZIA_S3` | Decimal integer | Random padding size (bytes) prepended to cookie reply packets. |
+| `NETBIRD_AMNEZIA_S4` | Decimal integer | Random padding size (bytes) prepended to transport data packets. |
+
+### Packet Type Headers
+
+Each `H1`–`H4` variable accepts either a single unsigned decimal integer (for example `100000`) or an inclusive `min-max` range (for example `100000-200000`).
+
+| Variable | Format | Description |
+|---|---|---|
+| `NETBIRD_AMNEZIA_H1` | Unsigned integer or `min-max` | Custom header value or range for handshake initiation packets. |
+| `NETBIRD_AMNEZIA_H2` | Unsigned integer or `min-max` | Custom header value or range for handshake response packets. |
+| `NETBIRD_AMNEZIA_H3` | Unsigned integer or `min-max` | Custom header value or range for cookie reply packets. |
+| `NETBIRD_AMNEZIA_H4` | Unsigned integer or `min-max` | Custom header value or range for transport data packets. |
+
+### Custom Protocol Signature (CPS) Packets
+
+| Variable | Format | Description |
+|---|---|---|
+| `NETBIRD_AMNEZIA_I1` | String | First CPS signature packet template sent before the handshake. |
+| `NETBIRD_AMNEZIA_I2` | String | Second CPS signature packet template. |
+| `NETBIRD_AMNEZIA_I3` | String | Third CPS signature packet template. |
+| `NETBIRD_AMNEZIA_I4` | String | Fourth CPS signature packet template. |
+| `NETBIRD_AMNEZIA_I5` | String | Fifth CPS signature packet template. |
+
+### Timing, Retries, and Content Padding
+
+Each variable below accepts either a single unsigned decimal integer or an inclusive `min-max` range. Zero-based ranges such as `0-64` are valid for range parameters (for example, `NETBIRD_AMNEZIA_CONTENT_PADDING_ADDITION`).
+
+| Variable | Format | Description |
+|---|---|---|
+| `NETBIRD_AMNEZIA_REKEY_AFTER_TIME` | Unsigned integer or `min-max` | Interval (or range) before initiating a session rekey. |
+| `NETBIRD_AMNEZIA_REKEY_TIMEOUT` | Unsigned integer or `min-max` | Timeout (or range) between handshake retransmission attempts. |
+| `NETBIRD_AMNEZIA_REJECT_AFTER_TIME` | Unsigned integer or `min-max` | Maximum session lifetime (or range) before rejecting packets. |
+| `NETBIRD_AMNEZIA_KEEPALIVE_TIMEOUT` | Unsigned integer or `min-max` | Passive keepalive timeout (or range). |
+| `NETBIRD_AMNEZIA_MAX_HANDSHAKE_ATTEMPTS` | Unsigned integer or `min-max` | Maximum number of handshake attempts (or range). |
+| `NETBIRD_AMNEZIA_CONTENT_PADDING_ADDITION` | Unsigned integer or `min-max` | Additional payload padding size (or range) for transport packets. |
+
+### Header Protection and Flags
+
+| Variable | Format | Description |
+|---|---|---|
+| `NETBIRD_AMNEZIA_HEADER_PROTECTION_KEY` | Base64 string (32-byte key) | Base64-encoded 32-byte key used for AmneziaWG header protection. An all-zero 32-byte key is ignored. Setting a non-zero key requires `NETBIRD_AMNEZIA_S1`, `NETBIRD_AMNEZIA_S2`, `NETBIRD_AMNEZIA_S3`, and `NETBIRD_AMNEZIA_S4` to each be at least `12` bytes. |
+| `NETBIRD_AMNEZIA_RANDOM_TRAILERS` | Boolean (`strconv.ParseBool`) | Enable randomized packet trailers. Accepts standard Go `strconv.ParseBool` values (`true`/`false`, `1`/`0`, `t`/`f`, `T`/`F`, `TRUE`/`FALSE`, `True`/`False`). |
+| `NETBIRD_AMNEZIA_DISABLE_COOKIES` | Boolean (`strconv.ParseBool`) | Disable WireGuard cookie replies. Accepts standard Go `strconv.ParseBool` values (`true`/`false`, `1`/`0`, `t`/`f`, `T`/`F`, `TRUE`/`FALSE`, `True`/`False`). |
+
+<Note>
+    For recommended parameter ranges and CPS tag syntax, refer to the [AmneziaWG documentation](https://docs.amnezia.org/documentation/amnezia-wg).
+</Note>
+
+## Configuring Self-Hosted Deployments
+
+Add the desired `NETBIRD_AMNEZIA_*` variables to your deployment environment. Below is the complete template (leave unused entries empty):
+
+```dotenv
+NETBIRD_AMNEZIA_JC=
+NETBIRD_AMNEZIA_JMIN=
+NETBIRD_AMNEZIA_JMAX=
+NETBIRD_AMNEZIA_S1=
+NETBIRD_AMNEZIA_S2=
+NETBIRD_AMNEZIA_S3=
+NETBIRD_AMNEZIA_S4=
+NETBIRD_AMNEZIA_H1=
+NETBIRD_AMNEZIA_H2=
+NETBIRD_AMNEZIA_H3=
+NETBIRD_AMNEZIA_H4=
+NETBIRD_AMNEZIA_I1=
+NETBIRD_AMNEZIA_I2=
+NETBIRD_AMNEZIA_I3=
+NETBIRD_AMNEZIA_I4=
+NETBIRD_AMNEZIA_I5=
+NETBIRD_AMNEZIA_REKEY_AFTER_TIME=
+NETBIRD_AMNEZIA_REKEY_TIMEOUT=
+NETBIRD_AMNEZIA_REJECT_AFTER_TIME=
+NETBIRD_AMNEZIA_KEEPALIVE_TIMEOUT=
+NETBIRD_AMNEZIA_MAX_HANDSHAKE_ATTEMPTS=
+NETBIRD_AMNEZIA_CONTENT_PADDING_ADDITION=
+NETBIRD_AMNEZIA_HEADER_PROTECTION_KEY=
+NETBIRD_AMNEZIA_RANDOM_TRAILERS=
+NETBIRD_AMNEZIA_DISABLE_COOKIES=
+```
+
+### Standard Getting-Started Deployment (`netbird-server`)
+
+The `getting-started.sh` Compose template wires all `NETBIRD_AMNEZIA_*` variables into the `netbird-server` service environment.
+
+1. Persist the `NETBIRD_AMNEZIA_*` variables in the Compose `.env` file next to your `docker-compose.yml` (exporting them only in your shell before running `getting-started.sh` will not persist across subsequent `docker compose up -d` runs in a fresh shell).
+2. Recreate `netbird-server` to apply changes:
+
+```shell
+docker compose up -d netbird-server
+```
+
+### Legacy `setup.env` Deployment (`management`)
+
+In legacy multi-container deployments that use `setup.env` and `configure.sh`:
+
+1. Set the `NETBIRD_AMNEZIA_*` variables in `setup.env`.
+2. Regenerate the Compose and configuration files:
+
+```shell
+./configure.sh
+```
+
+3. Recreate the `management` container:
+
+```shell
+docker compose -f artifacts/docker-compose.yml up -d management
+```
+
+### Enterprise and Migrated Stacks (`netbird-server`)
+
+For deployments created or migrated with `getting-started-enterprise.sh`, `migrate.sh`, or `migrate-to-enterprise.sh`:
+
+- Exporting `NETBIRD_AMNEZIA_*` only in a shell session when running `migrate.sh` or `migrate-to-enterprise.sh` will not survive subsequent `docker compose up -d` calls from a fresh shell.
+- Persist the `NETBIRD_AMNEZIA_*` variables in the Compose `.env` file alongside `docker-compose.yml` (or in `setup.env` for legacy multi-container `management` deployments).
+- Recreate the `netbird-server` service (or `management` in legacy multi-container stacks) to apply changes:
+
+```shell
+docker compose up -d netbird-server
+```

@@ -777,6 +777,10 @@ export const docsNavigation = [
                         title: 'CrowdSec AppSec',
                         href: '/selfhosted/maintenance/crowdsec-dashboard',
                     },
+                    {
+                        title: 'AmneziaWG',
+                        href: '/selfhosted/amneziawg',
+                    },
                 ],
             },
             {
